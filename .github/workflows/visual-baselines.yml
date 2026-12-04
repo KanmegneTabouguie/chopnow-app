@@ -44,7 +44,7 @@ jobs:
           # back to this same branch (default token has `contents:write`
           # under the permissions block above).
           token: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: 22
           cache: npm
