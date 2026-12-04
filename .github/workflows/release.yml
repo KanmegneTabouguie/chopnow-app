@@ -58,7 +58,7 @@ jobs:
     # to cut another release — fast loop until you intervene.
     if: github.event.head_commit.author.name != 'github-actions[bot]'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           # Full history so `git describe --tags` can find the last tag
           # and `git log $LAST..HEAD` enumerates the commits to release.
