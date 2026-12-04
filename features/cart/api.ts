@@ -11,7 +11,10 @@ import { ApiClientError, apiRaw } from '@/lib/api/api-client';
  * declare X-Idempotency-Key in the OpenAPI schema.
  */
 
-export type PaymentMethod = 'MTN_MOMO' | 'ORANGE_MONEY';
+// Stripe dynamic payment methods — the Payment Element surfaces eligible
+// instruments (card + any wallet enabled in the Dashboard) at confirm time,
+// so the app no longer pre-selects a method. The column stays for reporting.
+export type PaymentMethod = 'CARD';
 
 export interface PlaceOrderInput {
   vendorId: string;
@@ -135,17 +138,22 @@ export async function placeOrder(
   }
 }
 
-export interface MomoPayResult {
-  reference: string;
-  status: string;
-  message: string;
+export interface InitiatePaymentResult {
+  /** Client secret the Payment Element confirms against (pi_..._secret_...). */
+  clientSecret: string;
+  paymentIntentId: string;
+  /** Stripe publishable key for Stripe.js init; may be null if unset server-side. */
+  publishableKey: string | null;
 }
 
-export async function initiateMomo(orderId: string, payerPhone: string): Promise<MomoPayResult> {
+/**
+ * Creates a Stripe PaymentIntent for the order and returns the client secret
+ * the embedded Payment Element needs to confirm the payment. The order flips
+ * to CONFIRMED + PAID once the payment_intent.succeeded webhook lands.
+ */
+export async function initiatePayment(orderId: string): Promise<InitiatePaymentResult> {
   try {
-    return await apiRaw.post<MomoPayResult>(`/api/v1/orders/${orderId}/pay/momo`, {
-      payerPhone,
-    });
+    return await apiRaw.post<InitiatePaymentResult>(`/api/v1/orders/${orderId}/pay`, {});
   } catch (err) {
     if (err instanceof ApiClientError) {
       const e = extractCode(err);

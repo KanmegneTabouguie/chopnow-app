@@ -232,12 +232,18 @@ export const adminFinanceApi = {
     ),
   retryRiderPayout: (payoutId: string) =>
     apiRaw.post<{ status: 'PENDING' }>(`/api/v1/admin/finance/rider-payouts/${payoutId}/retry`, {}),
-  manualMarkVendorPayoutPaid: (payoutId: string, body: { campayRef: string; note?: string }) =>
+  manualMarkVendorPayoutPaid: (
+    payoutId: string,
+    body: { stripeTransferId: string; note?: string },
+  ) =>
     apiRaw.post<{ status: 'PAID' }>(
       `/api/v1/admin/finance/vendor-payouts/${payoutId}/manual-mark-paid`,
       body,
     ),
-  manualMarkRiderPayoutPaid: (payoutId: string, body: { campayRef: string; note?: string }) =>
+  manualMarkRiderPayoutPaid: (
+    payoutId: string,
+    body: { stripeTransferId: string; note?: string },
+  ) =>
     apiRaw.post<{ status: 'PAID' }>(
       `/api/v1/admin/finance/rider-payouts/${payoutId}/manual-mark-paid`,
       body,
@@ -300,7 +306,7 @@ export const adminRiderFraudApi = {
 };
 
 export const adminCampayApi = {
-  getCircuitState: () => apiRaw.get<CampayCircuitState>('/api/v1/admin/finance/campay-circuit'),
+  getCircuitState: () => apiRaw.get<CampayCircuitState>('/api/v1/admin/finance/stripe-circuit'),
 };
 
 export interface DispatchFunnel {

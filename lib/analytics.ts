@@ -64,7 +64,7 @@ export type FunnelEvent =
 interface EventProps {
   // What payment method the user picked. Tells us MTN vs Orange
   // split + how often each fails.
-  paymentMethod?: 'MTN_MOMO' | 'ORANGE_MONEY';
+  paymentMethod?: 'CARD';
   // Public vendor id (already client-visible, not PII).
   vendorId?: string;
   // Currency-major amount (FCFA). Bucket counts > exact-amount math —
@@ -94,7 +94,7 @@ interface EventProps {
  * cascade into the calling component.
  *
  * @example
- *   track('order_placed', { paymentMethod: 'MTN_MOMO', amountXAF: 4500 })
+ *   track('order_placed', { paymentMethod: 'CARD', amountXAF: 4500 })
  */
 export function track(event: FunnelEvent, properties?: EventProps): void {
   try {

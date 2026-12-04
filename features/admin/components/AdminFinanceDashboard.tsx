@@ -671,7 +671,7 @@ function EscalationRow({
     setBusy('mark-paid');
     setError(null);
     try {
-      const body = { campayRef: campayRef.trim(), note: note.trim() || undefined };
+      const body = { stripeTransferId: campayRef.trim(), note: note.trim() || undefined };
       if (row.kind === 'vendor_payout')
         await adminFinanceApi.manualMarkVendorPayoutPaid(row.id, body);
       else if (row.kind === 'rider_payout')

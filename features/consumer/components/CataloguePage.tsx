@@ -332,6 +332,19 @@ export function CataloguePage() {
                 onShowGpsHelp={() => setShowGpsHelp(true)}
               />
             ) : null}
+
+            {/* Infinite scroll — pulls the next page of vendors into the pool
+                as the user nears the bottom. The three sections above re-bucket
+                the grown pool automatically. Only armed when the server says
+                more pages exist (hasMore), so it's a no-op at pilot scale where
+                a single page covers the whole micro-zone. Plan 3 is collapsed
+                by default, so auto-loading only kicks in once the user has
+                opted into browsing all of Douala. */}
+            <InfiniteScrollSentinel
+              enabled={catalogue.hasMore && effectiveShowPlan3}
+              loading={catalogue.isLoadingMore}
+              onReach={catalogue.loadMore}
+            />
           </>
         ) : null}
 
@@ -413,6 +426,65 @@ function Section({
         </>
       )}
     </section>
+  );
+}
+
+/**
+ * Invisible 1px marker at the foot of the feed. When the browser scrolls it
+ * into view (within a 400px margin, so the next page is already loading before
+ * the user hits the very bottom) it calls `onReach`. Re-arms automatically: if
+ * the freshly-loaded page leaves the sentinel still on screen, the observer
+ * fires again and chains to the next page.
+ *
+ * `enabled` gates the observer entirely — once there are no more pages we tear
+ * it down so it can't keep calling a no-op `onReach`.
+ */
+function InfiniteScrollSentinel({
+  onReach,
+  enabled,
+  loading,
+}: {
+  onReach: () => void;
+  enabled: boolean;
+  loading: boolean;
+}) {
+  const ref = React.useRef<HTMLDivElement | null>(null);
+  // Keep the latest onReach in a ref so the observer effect doesn't re-subscribe
+  // on every parent render (loadMore is a fresh closure each time). Updated in
+  // an effect — assigning a ref during render is a React anti-pattern.
+  const onReachRef = React.useRef(onReach);
+  React.useEffect(() => {
+    onReachRef.current = onReach;
+  }, [onReach]);
+
+  React.useEffect(() => {
+    if (!enabled) return;
+    const node = ref.current;
+    if (!node) return;
+    // IntersectionObserver is unavailable in jsdom/SSR; bail quietly.
+    if (typeof IntersectionObserver === 'undefined') return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) onReachRef.current();
+      },
+      { rootMargin: '400px 0px' },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [enabled]);
+
+  return (
+    <div ref={ref} aria-hidden className="h-px w-full">
+      {loading ? (
+        <div className="flex justify-center py-6">
+          <span
+            className="h-5 w-5 animate-spin rounded-full border-2 border-chop-ink-secondary/30 border-t-chop-red"
+            role="status"
+          />
+        </div>
+      ) : null}
+    </div>
   );
 }
 

@@ -2,13 +2,11 @@
 
 import * as React from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 
 import { useTranslations } from 'next-intl';
 import { AuthRequired } from '@/components/ui/auth-required';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { PaymentChip } from '@/components/PaymentChip';
 import { Skeleton } from '@/components/ui/skeleton';
 import { apiRaw } from '@/lib/api/api-client';
 import { auth } from '@/lib/auth';
@@ -17,14 +15,9 @@ import { useCart } from '../store';
 import { useAddresses, type SavedAddress } from '../hooks/useAddresses';
 import { toast } from '@/hooks/use-toast';
 import { track } from '@/lib/analytics';
-import {
-  initiateMomo,
-  placeOrder,
-  validateCoupon,
-  type PaymentMethod,
-  type ValidatedCoupon,
-} from '../api';
+import { initiatePayment, placeOrder, validateCoupon, type ValidatedCoupon } from '../api';
 import { PreOrderPicker } from './PreOrderPicker';
+import { StripeCheckout } from './StripeCheckout';
 
 /**
  * Fetch the authenticated user's phone once on mount. Used as the final
@@ -62,25 +55,25 @@ const formatLocalHHMM = (d: Date): string => {
   return `${hh}:${mm}`;
 };
 
-// Pilot is MoMo-only (MTN MoMo + Orange Money). The cash-on-delivery branch
-// + the PILOT_COD_ONLY flag were removed 2026-05-18 (chopnow-api issue #177).
-const PAYMENT_OPTIONS: ReadonlyArray<{ id: PaymentMethod }> = [
-  { id: 'MTN_MOMO' },
-  { id: 'ORANGE_MONEY' },
-];
-
-const DEFAULT_PAYMENT_METHOD: PaymentMethod = 'MTN_MOMO';
+// The order first POSTs to create the row + PaymentIntent, then the embedded
+// Stripe Payment Element (below) confirms. This holds the active PaymentIntent
+// hand-off between those two steps.
+interface PaymentStep {
+  clientSecret: string;
+  publishableKey: string | null;
+  orderId: string;
+  orderCode: string;
+  totalLabel: string;
+}
 
 export function CartPage() {
   const t = useTranslations('Cart');
   const cart = useCart();
-  const router = useRouter();
   const addresses = useAddresses();
   const userPhone = useUserPhone();
 
-  const [paymentMethod, setPaymentMethod] = React.useState<PaymentMethod>(DEFAULT_PAYMENT_METHOD);
   const [noteForVendor, setNoteForVendor] = React.useState('');
-  const [payerPhone, setPayerPhone] = React.useState('');
+  const [payment, setPayment] = React.useState<PaymentStep | null>(null);
   const [userPickedAddressId, setUserPickedAddressId] = React.useState<string | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [submitError, setSubmitError] = React.useState<string | null>(null);
@@ -119,6 +112,32 @@ export function CartPage() {
     return <AuthRequiredPanel />;
   }
 
+  // Payment step — the order is placed + the PaymentIntent is live; collect
+  // the card via the embedded Payment Element. Checked BEFORE the empty-cart
+  // guard because we clear the cart on hand-off to this step.
+  if (payment) {
+    return (
+      <main className="min-h-dvh bg-chop-warm pb-24 text-chop-ink">
+        <header className="container max-w-2xl py-4">
+          <Link href={`/orders/${payment.orderId}`} className="text-sm text-muted-foreground">
+            {t('continueShopping')}
+          </Link>
+        </header>
+        <section className="container max-w-2xl py-2">
+          <div className="rounded-2xl border bg-background p-4 shadow-card">
+            <StripeCheckout
+              clientSecret={payment.clientSecret}
+              publishableKey={payment.publishableKey}
+              orderId={payment.orderId}
+              orderCode={payment.orderCode}
+              totalLabel={payment.totalLabel}
+            />
+          </div>
+        </section>
+      </main>
+    );
+  }
+
   if (cart.isEmpty) {
     return (
       <main className="container max-w-2xl py-16 text-center">
@@ -137,12 +156,9 @@ export function CartPage() {
       : null;
 
   const belowMinimum = cart.subtotalXAF < MIN_ORDER_XAF;
-  // payerPhone is always required now (every order is MoMo).
-  const canSubmit =
-    !belowMinimum &&
-    !submitting &&
-    selectedAddress !== null &&
-    /^(?:6[5-9]\d{7}|\+?[1-9]\d{7,14})$/.test(payerPhone);
+  // Card details are collected by the Stripe Payment Element after this step,
+  // so submit only needs a valid address + amount.
+  const canSubmit = !belowMinimum && !submitting && selectedAddress !== null;
 
   const onApplyCoupon = async () => {
     const code = couponInput.trim();
@@ -182,7 +198,7 @@ export function CartPage() {
     // (button click + validation passes). Pairs with order_placed /
     // order_failed below for "started → completed" conversion.
     track('checkout_started', {
-      paymentMethod,
+      paymentMethod: 'CARD',
       amountXAF: cart.subtotalXAF,
       itemCount: cart.lines.length,
     });
@@ -191,18 +207,14 @@ export function CartPage() {
         {
           vendorId: cart.vendorId,
           items: cart.lines.map((l) => ({ itemId: l.itemId, quantity: l.quantity })),
-          paymentMethod,
+          paymentMethod: 'CARD',
           noteForVendor: noteForVendor.trim() || undefined,
           deliveryLat: selectedAddress.lat,
           deliveryLng: selectedAddress.lng,
           deliveryQuartier: selectedAddress.quartier ?? t('quartierUnknown'),
           deliveryLandmark: undefined,
           deliveryDescription: selectedAddress.description ?? undefined,
-          deliveryPhone:
-            selectedAddress.phone ||
-            (payerPhone.length > 0 ? payerPhone : undefined) ||
-            userPhone ||
-            '',
+          deliveryPhone: selectedAddress.phone || userPhone || '',
           // Pre-orders (#187): only sent when the user picked "Plus tard"
           // AND the vendor accepts pre-orders. Backend re-validates both.
           scheduledFor: scheduledFor && acceptsPreOrders ? scheduledFor.toISOString() : undefined,
@@ -216,27 +228,29 @@ export function CartPage() {
         crypto.randomUUID(),
       );
 
-      await initiateMomo(order.id, payerPhone);
+      // Create the Stripe PaymentIntent and hand off to the embedded Payment
+      // Element. The order row now exists (PENDING); it flips to CONFIRMED
+      // once the payment_intent.succeeded webhook lands after confirmation.
+      const pay = await initiatePayment(order.id);
 
+      // Cart is committed to the order now — clear it so a back-nav doesn't
+      // re-submit. The order is recoverable at /orders/:id regardless.
       cart.clear();
-      // Funnel event — order successfully created AND MoMo prompt
-      // dispatched. Backend webhook will later transition status
-      // to CONFIRMED; we don't track that here (server-side concern,
-      // captured in chopnow-api's Prometheus metrics).
-      track('order_placed', { paymentMethod, amountXAF: order.totalXAF });
-      toast({
-        variant: 'success',
-        title: t('toastSentTitle'),
-        description: t('toastSentBody', { code: order.code }),
+      track('order_placed', { paymentMethod: 'CARD', amountXAF: order.totalXAF });
+      setPayment({
+        clientSecret: pay.clientSecret,
+        publishableKey: pay.publishableKey,
+        orderId: order.id,
+        orderCode: order.code,
+        totalLabel: formatXAF(order.totalXAF),
       });
-      router.replace(`/orders/${order.id}`);
     } catch (err) {
       const msg = (err as Error).message ?? t('submitErrorFallback');
       // Funnel event — DROPOUT signal. The errorCode comes from the
       // structured backend error (extractCode in features/cart/api.ts);
       // raw err.message can contain PII fragments so we use the code.
       const errorCode = (err as { code?: string }).code ?? 'unknown';
-      track('order_failed', { paymentMethod, errorCode });
+      track('order_failed', { paymentMethod: 'CARD', errorCode });
       setSubmitError(msg);
       toast({ variant: 'error', title: t('toastErrorTitle'), description: msg });
     } finally {
@@ -334,36 +348,10 @@ export function CartPage() {
           onClear={onClearCoupon}
         />
 
-        <section role="radiogroup" aria-label={t('paymentMethod')}>
-          <h2 className="mb-2 text-sm font-semibold">{t('paymentMethod')}</h2>
-          <div className="space-y-2">
-            {PAYMENT_OPTIONS.map((opt) => (
-              <PaymentChip
-                key={opt.id}
-                kind={opt.id}
-                selected={paymentMethod === opt.id}
-                onSelect={() => setPaymentMethod(opt.id)}
-              />
-            ))}
-          </div>
-        </section>
-
-        <div>
-          <label htmlFor="payerPhone" className="mb-1 block text-sm font-semibold">
-            {t('payerPhoneLabel')}
-          </label>
-          <Input
-            id="payerPhone"
-            type="tel"
-            inputMode="numeric"
-            autoComplete="tel-national"
-            name="payerPhone"
-            placeholder="670000000"
-            value={payerPhone}
-            onChange={(e) => setPayerPhone(e.target.value.replace(/\s+/g, ''))}
-          />
+        <div className="rounded-lg border bg-background p-3 text-sm">
+          <p className="font-semibold">💳 {t('paymentMethod')}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {paymentMethod === 'MTN_MOMO' ? t('payerPhoneHelpMtn') : t('payerPhoneHelpOrange')}
+            Tu paieras par carte à l&apos;étape suivante, en toute sécurité via Stripe.
           </p>
         </div>
 
@@ -395,8 +383,7 @@ export function CartPage() {
         <div className="mx-auto flex max-w-2xl items-center justify-between gap-3">
           <div className="min-w-0">
             <p className="truncate text-xs text-muted-foreground">
-              {t('stickyArticle', { count: cart.lines.length })} ·{' '}
-              {paymentMethod === 'MTN_MOMO' ? 'MTN' : 'Orange'}
+              {t('stickyArticle', { count: cart.lines.length })}
               {scheduledFor && acceptsPreOrders
                 ? ` · ${t('preOrderEcho', { time: formatLocalHHMM(scheduledFor) })}`
                 : ''}

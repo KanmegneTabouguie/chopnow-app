@@ -26,6 +26,12 @@ export interface VendorCard {
 
 export interface CatalogueResponse {
   vendors: VendorCard[];
+  /**
+   * Keyset pagination cursor. Non-null when more vendors exist beyond this
+   * page — pass it back as `?cursor=` to fetch the next page. `null` on the
+   * last page. Absent on older API builds (treated as "no more pages").
+   */
+  nextCursor?: string | null;
 }
 
 export interface PublicVendorView {
